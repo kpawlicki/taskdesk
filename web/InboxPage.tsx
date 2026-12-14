@@ -4,6 +4,7 @@
 // R replies to the sender, ↵ replies to all, F forwards (like Superhuman), U marks it unread, A asks the agent about
 // the thread, J/K the next and previous thread. Mail shows as it looks (MailBody.tsx). The rules are in inbox-rules.ts.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { currentCompose, dropCompose, type InboxCompose, keepCompose, keptCompose, leavingDraft, replyTarget } from "./inboxcompose.ts";
 import { api, type InboxAuto, type InboxRemoteHit, type InboxSearchResult, type ProviderStatus } from "./api.ts";
 import { I, RowMark } from "./icons.tsx";
 import type { RowMark as RowMarkKind } from "./rowstatus.ts";
@@ -82,8 +83,8 @@ function Disclosure({ label, className, children }: { label: ReactNode; classNam
 }
 
 type MailMsg = NonNullable<Awaited<ReturnType<typeof api.inboxMail>>["messages"]>[number];
-/** What the compose under the thread does: Reply (sender), Reply all, or Forward; `msg` the message it answers. */
-type Compose = { mode: "reply" | "all" | "forward"; msg?: string; to?: string; cc?: string; edited?: boolean; /** forward: attachments the person took out (their numbers) */ drop?: number[] };
+/** What the compose under the thread does (inboxcompose.ts, kept in this browser per thread). */
+type Compose = InboxCompose;
 
 /** Dates and times: German in German, else the browser's own (as before). */
 const loc = (): string | string[] => (getLang() === "en" ? [] : langLocale());
@@ -1295,6 +1296,9 @@ export function InboxThreadPane(props: {
   const onSlackMembers = useCallback((m: Member[]) => (slackMembers.current = m), []);
   const [compose, setCompose] = useState<Compose>({ mode: "all" });
   const [fwdText, setFwdText] = useState("");
+  // The thread whose kept compose the two above hold (null until restored): only then are they kept for it, never a
+  // switch's old values under the new thread's key.
+  const [composeOf, setComposeOf] = useState<string | null>(null);
   // Send timing (SendTiming.tsx): "Remind me if no reply" for the next send, its menu (⇧H), Send later's picker (⌘⇧↵).
   const [remind, setRemind] = useState<Remind | null>(null);
   const [remindOpen, setRemindOpen] = useState(false);
@@ -1346,13 +1350,20 @@ export function InboxThreadPane(props: {
     setBroadcast(false);
     setLabels(null);
     setLabeling(false);
+    // Forward's note and edited To/Cc come back once the thread is read (below).
     setCompose({ mode: "all" });
     setFwdText("");
+    setComposeOf(null);
     setDetails(null);
     setRemind(null);
     setRemindOpen(false);
     setLaterOpen(false);
   }, [id]);
+  // The message a new reply answers now; the compose is kept with it (inboxcompose.ts currentCompose).
+  const lastId = full?.id === id ? replyTarget(threadOrder(full.messages)) : undefined;
+  useEffect(() => {
+    if (composeOf === id) keepCompose(id, compose, fwdText, lastId);
+  }, [composeOf, id, compose, fwdText, lastId]);
   // Undo of a send (Z, the toast's Undo, Edit of a send later, a failure): the compose comes back as it was at Send.
   // It waits for the conversation to load, so a newer draft (or text typed since) is known and kept (`givenBack` below).
   const [back, setBack] = useState<{ id: string; body: OutBody; snap?: Snapshot } | null>(null);
@@ -1453,6 +1464,14 @@ export function InboxThreadPane(props: {
   useEffect(() => {
     if (!dirty) setDraft(full?.draft?.text ?? "");
   }, [full?.draft?.text, full?.draft?.at, dirty]);
+  // Forward's note and edited To/Cc come back as they were left in this thread, once it is read and only while it still
+  // ends at the message they answered (inboxcompose.ts). Before the Undo below, which wins.
+  useEffect(() => {
+    if (composeOf === id || full?.id !== id) return;
+    const kept = currentCompose(keptCompose(id), threadOrder(full.messages));
+    if (kept) (setCompose(kept.compose), setFwdText(kept.fwdText));
+    setComposeOf(id);
+  }, [composeOf, id, full]);
   // After the effect above, so the text given back is the last word in this render.
   useEffect(() => {
     if (!back || back.id !== id || (full?.id !== id && !error)) return;
@@ -1509,6 +1528,7 @@ export function InboxThreadPane(props: {
       const files = (of && mail?.get(of.id)?.files ? mail.get(of.id)!.files : []).map((_, i) => i).filter((i) => !compose.drop?.includes(i));
       const body = { text: fwdText, mode: "forward" as const, msg: of?.id, to, cc: compose.cc, files };
       const rem = remind;
+      dropCompose(t.id);
       setFwdText("");
       setCompose({ mode: "all" });
       setBroadcast(false);
@@ -1528,6 +1548,8 @@ export function InboxThreadPane(props: {
     const rem = remind;
     setDirty(false);
     setDraft("");
+    // The next thread opens at once: this one's kept compose goes now (Undo brings it back from the snapshot).
+    dropCompose(t.id);
     setCompose({ mode: "all" });
     setBroadcast(false);
     setRemind(null);
@@ -1545,6 +1567,19 @@ export function InboxThreadPane(props: {
       api.inboxEditThread(t.id, { draft: old }),
     ).then(() => setDirty(false), (e: Error) => flash(e.message));
   }, [t, dirty, draft, flash, tr]);
+  // A reload or closing the app (no blur comes): the reply text typed since the last save goes to the service as the
+  // page goes (a keepalive request), not on every key, so the undo history stays as it was (R2-F9).
+  const leaving = useRef({ id: t?.id, dirty, draft });
+  leaving.current = { id: t?.id, dirty, draft };
+  useEffect(() => {
+    const away = () => {
+      const { id: thread, dirty: changed, draft: text } = leaving.current;
+      const save = leavingDraft(changed, text);
+      if (thread && save !== undefined) api.inboxDraftOnLeave(thread, save);
+    };
+    window.addEventListener("pagehide", away);
+    return () => window.removeEventListener("pagehide", away);
+  }, []);
   const done = useCallback(() => {
     if (!t) return;
     hideThread(t);
