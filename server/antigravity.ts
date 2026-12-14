@@ -365,9 +365,15 @@ export class Updates {
   /** Each open tool call as all its updates so far: ACP sends only what changed (Grok Build: a status and the output
    *  without the command), so a later update must not wipe the name and input of the row. */
   private calls = new Map<string, Record<string, unknown>>();
-  constructor(sink: Sink, servers: string[] = []) {
+  /** The ids of the tool calls that run (no completed or failed status yet): the runner's Run.tools, which drain
+   *  waits on. */
+  private open?: Set<string>;
+  /** Calls that had their completed or failed status: a later update (output, a title) never opens them again. */
+  private ended = new Set<string>();
+  constructor(sink: Sink, servers: string[] = [], open?: Set<string>) {
     this.sink = sink;
     this.servers = servers;
+    this.open = open;
   }
 
   /** Text that came since the last tool call and is not in the chat yet (a detach keeps it). */
@@ -409,8 +415,14 @@ export class Updates {
             merged[k] = k === '_meta' && typeof v === 'object' && typeof merged[k] === 'object' ? { ...(merged[k] as object), ...(v as object) } : v;
           }
           u = merged;
-          if (str(u.status) === 'completed' || str(u.status) === 'failed') this.calls.delete(id);
-          else this.calls.set(id, u);
+          if (str(u.status) === 'completed' || str(u.status) === 'failed') {
+            this.calls.delete(id);
+            this.open?.delete(id);
+            this.ended.add(id);
+          } else {
+            this.calls.set(id, u);
+            if (!this.ended.has(id)) this.open?.add(id);
+          }
         }
         const name = str(u.name);
         if (name === 'invoke_subagent' && this.sink.subagent) {

@@ -981,7 +981,8 @@ type Run = {
   q?: ReturnType<typeof query>;
   /** The last conversation entry seen in the session: the parent of the next message the CLI reads. */
   lastUuid: string | null | undefined;
-  /** Tool calls of the main thread that started and have no result yet (drain waits until none is open). */
+  /** Tool calls of the main thread that started and have no result yet (drain waits until none is open): Claude Code's
+   *  (trackTools), the own loop's (onTool), Codex's items (handleCodexEvent) and ACP's tool calls (Updates). */
   tools: Set<string>;
   /** The service stops (drain): the session was ended at a safe point and goes on after the restart (no afterTurn). */
   parked?: boolean;
@@ -2726,7 +2727,7 @@ async function codexTurn(task: Task, run: Run, provider: Provider, message: stri
         if (run.detaching) await new Promise<never>(() => {});
         seen = true;
         lines++;
-        handleCodexEvent(task.id, provider, e, run.outcome, toolEvents);
+        handleCodexEvent(task.id, provider, e, run.outcome, toolEvents, run.tools);
       }
       return { metered, history };
     } catch (e) {
@@ -2973,7 +2974,7 @@ async function codexReattach(task: Task, run: Run, provider: Provider, snap: Rel
           if (e.type === 'item.completed' && e.item.type === 'error' && CODEX_SIGNED_OUT.test(e.item.message)) run.outcome.codexSignedOut = true;
           continue;
         }
-        handleCodexEvent(task.id, provider, e, run.outcome, toolEvents);
+        handleCodexEvent(task.id, provider, e, run.outcome, toolEvents, run.tools);
       }
       const code = await ended;
       if (child.gone || run.abort.signal.aborted) return;
@@ -3127,6 +3128,9 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
       contextWindow: window,
       onText: (text) => addEvent(task.id, { kind: 'assistant', text }),
       onTool: (id, display, input, result) => {
+        // Open until its result (drain waits for it, Run.tools), the taskdesk tools too, as on Claude Code.
+        if (result) run.tools.delete(id);
+        else run.tools.add(id);
         if (display.startsWith('mcp__taskdesk__')) return;
         const ev = {
           kind: 'tool' as const,
@@ -3188,7 +3192,10 @@ const ENGINE_TURNS: Record<Engine, (task: Task, run: Run, provider: Provider, me
   loop: (task, run, provider, message) => runLoopTurn(task, run, provider, message),
 };
 
-function handleCodexEvent(taskId: string, provider: Provider, e: ThreadEvent, outcome: TurnOutcome, toolEvents: Map<string, string>) {
+/** Codex items that are tool calls: open from item.started until item.completed (drain waits for them, Run.tools). */
+const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
+
+function handleCodexEvent(taskId: string, provider: Provider, e: ThreadEvent, outcome: TurnOutcome, toolEvents: Map<string, string>, tools?: Set<string>) {
   if (e.type === 'thread.started') {
     if (running.get(taskId)?.fresh) {
       saveSession(taskId, { sessionId: e.thread_id, sessionProvider: provider.id });
@@ -3208,6 +3215,10 @@ function handleCodexEvent(taskId: string, provider: Provider, e: ThreadEvent, ou
   if (e.type !== 'item.started' && e.type !== 'item.updated' && e.type !== 'item.completed') return;
   const item = e.item;
   const done = e.type === 'item.completed';
+  if (tools && CODEX_TOOL_ITEMS.has(item.type)) {
+    if (done) tools.delete(item.id);
+    else tools.add(item.id);
+  }
   const known = toolEvents.get(item.id);
   const upsert = (ev: Parameters<typeof addEvent>[1] & { kind: 'tool' }) => {
     if (known) patchEvent(taskId, known, ev);
@@ -3417,7 +3428,7 @@ async function computerAcp(task: Task, place: Place, flavor: AcpFlavor, provider
 }
 
 /** The chat side of an ACP turn: text between steps becomes messages, tool calls rows (kept in `toolEvents`). */
-function acpUpdates(task: Task, names: string[], toolEvents: Map<string, string>, outcome?: TurnOutcome) {
+function acpUpdates(task: Task, names: string[], toolEvents: Map<string, string>, outcome?: TurnOutcome, tools?: Set<string>) {
   return new Updates({
     text: (text) => {
       if (outcome) outcome.read = true;
@@ -3445,7 +3456,7 @@ function acpUpdates(task: Task, names: string[], toolEvents: Map<string, string>
       }
       updateTask(task.id, { subagents: list.slice(-40) });
     },
-  }, ['taskdesk', ...names]);
+  }, ['taskdesk', ...names], tools);
 }
 
 /** The client of a turn; `muted` drops the history an agent replays while it loads an earlier session. */
@@ -3602,7 +3613,7 @@ async function acpTurn(task: Task, run: Run, provider: Provider, message: string
   let child = start();
   const toolEvents = new Map<string, string>();
   run.toolEvents = toolEvents;
-  const updates = acpUpdates(task, names, toolEvents, run.outcome);
+  const updates = acpUpdates(task, names, toolEvents, run.outcome, run.tools);
   let loading = false;
   const guard = acpGuard(task, !!away);
   let acp = acpClient(child, updates, flavor.name, () => loading, guard);
@@ -3750,7 +3761,7 @@ async function acpReattach(task: Task, run: Run, provider: Provider, snap: Relay
     });
     const toolEvents = run.toolEvents ?? new Map<string, string>();
     run.toolEvents = toolEvents;
-    const updates = acpUpdates(task, names.length ? names : eng.servers.filter((n) => n !== 'taskdesk'), toolEvents, run.outcome);
+    const updates = acpUpdates(task, names.length ? names : eng.servers.filter((n) => n !== 'taskdesk'), toolEvents, run.outcome, run.tools);
     updates.restore(eng.text);
     const acp = acpClient(child, updates, flavor.name, undefined, acpGuard(task, isRemote(placeOf(task)) || isMacPlace(placeOf(task))));
     const prompt = acp.adopt<AcpPromptResult>(eng.promptId, eng.nextId);
