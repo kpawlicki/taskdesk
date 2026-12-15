@@ -2521,6 +2521,17 @@ extension View {
     init(taskId: String) {
         self.taskId = taskId
         text = Drafts.get(taskId)
+        DraftBox.boxes.add(self)
+    }
+
+    /// Every box made (weakly held): text a failed send puts back (`Drafts.restore`) must show in the box of a chat
+    /// that was opened again meanwhile, else its next keystroke saves over it (#3121).
+    private static let boxes = NSHashTable<DraftBox>.weakObjects()
+
+    /// The saved draft got text back: the task's live boxes show the saved draft (it has their text and the restored
+    /// text in front of it), so the next keystroke keeps both.
+    static func restored(_ taskId: String) {
+        for box in boxes.allObjects where box.live && box.taskId == taskId { box.text = Drafts.get(taskId) }
     }
 }
 
@@ -2534,11 +2545,13 @@ struct DraftObserving<Content: View>: View {
 enum Drafts {
     private static func key(_ taskId: String) -> String { "draft.\(taskId)" }
     static func get(_ taskId: String) -> String { UserDefaults.standard.string(forKey: key(taskId)) ?? "" }
-    /// Text that was not sent goes back into the saved draft, in front of what is there (the task's screen may be closed).
-    static func restore(_ taskId: String, _ text: String) {
+    /// Text that was not sent goes back into the saved draft, in front of what is there (the task's screen may be closed),
+    /// and into the task's reply box if a chat of it is open again (`DraftBox.restored`).
+    @MainActor static func restore(_ taskId: String, _ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines), now = get(taskId)
         guard !t.isEmpty, !now.contains(t) else { return }
         set(taskId, now.isEmpty ? text : text + "\n\n" + now)
+        DraftBox.restored(taskId)
     }
     static func set(_ taskId: String, _ text: String) {
         if text.isEmpty { UserDefaults.standard.removeObject(forKey: key(taskId)) } else { UserDefaults.standard.set(text, forKey: key(taskId)) }
