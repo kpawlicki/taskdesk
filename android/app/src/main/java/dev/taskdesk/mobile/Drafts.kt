@@ -23,6 +23,18 @@ object Drafts {
     /** Text that was not sent goes back into the saved draft, in front of what is there (the task's screen may be closed). */
     fun restore(ctx: Context, taskId: String, text: String) = set(ctx, taskId, merge(text, get(ctx, taskId)))
 
+    /**
+     * Text of a reply that failed, sent on `server` while `current` is the server now (Store.reply). The same server:
+     * false, the caller puts it back as before. Another one (the person switched while it was going): it goes in front
+     * of the task's draft in that server's put-aside state (ServerFiles), never into the live drafts, which are the
+     * other server's; true (#3119). The demo or a removed server keeps nothing.
+     */
+    fun restoreOn(ctx: Context, server: String?, current: String?, taskId: String, text: String): Boolean {
+        if (server == current) return false
+        if (server != null && server != SavedServers.DEMO) ServerFiles.editStashed(ctx, server, "drafts", "draft.$taskId") { merge(text, it) }
+        return true
+    }
+
     /** `back` in front of `now`, once: nothing changes when it is blank or already in the box. Pure, tested. */
     fun merge(back: String, now: String): String {
         val t = back.trim()

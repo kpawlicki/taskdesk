@@ -607,14 +607,18 @@ class Store(app: Application) : AndroidViewModel(app) {
     }
 
     /** A reply from the box. It answers the open question card (`askId`), as on the web. `files`: attachments, saved
-     *  first and named in the message. `voice`: a recording (WAV), sent as a voice message. `failed` gets the text back. */
-    fun reply(text: String, askId: String? = null, files: List<Uri> = emptyList(), voice: ByteArray? = null, failed: (String) -> Unit = {}) {
+     *  first and named in the message. `voice`: a recording (WAV), sent as a voice message. `failed` gets the text and
+     *  the files back (all of them: a message whose upload failed did not go; #3117), so a reply of only files comes
+     *  back too. When the person switched to another server meanwhile, the text waits in its task's draft on the server
+     *  it was written for (`Drafts.restoreOn`; #3119) and `failed` is not called: the open screen is the other server's. */
+    fun reply(text: String, askId: String? = null, files: List<Uri> = emptyList(), voice: ByteArray? = null, failed: (String, List<Uri>) -> Unit = { _, _ -> }) {
         val p = pairing.value ?: return
         val id = openTask.value ?: return
+        val server = currentServer.value
         if (text.isBlank() && files.isEmpty() && voice == null) return
         // A voice message goes through the outbox: kept until Taskdesk has it, also while offline or across a restart.
         if (voice != null && files.isEmpty()) { VoiceOutbox.send(ctx, id, voice, text, askId); return }
-        if (offline.value) { failed(text); return }
+        if (offline.value) { failed(text, files); return }
         sending.value = true
         viewModelScope.launch {
             try {
@@ -629,8 +633,9 @@ class Store(app: Application) : AndroidViewModel(app) {
                 refreshNow()
             } catch (e: Exception) {
                 if (e !is ApiException) ErrorLog.add("Reply failed", e)
+                if (Drafts.restoreOn(ctx, server, currentServer.value, id, text)) return@launch
                 error.value = e.message
-                failed(text)
+                failed(text, files)
             } finally {
                 sending.value = false
             }

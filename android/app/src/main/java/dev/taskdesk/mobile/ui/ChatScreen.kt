@@ -149,7 +149,7 @@ class TaskActions(
 
 /** The reply box's side: send (text, files, a voice message) and dictation. */
 class ReplyActions(
-    val send: (text: String, askId: String?, files: List<android.net.Uri>, voice: ByteArray?, failed: (String) -> Unit) -> Unit,
+    val send: (text: String, askId: String?, files: List<android.net.Uri>, voice: ByteArray?, failed: (String, List<android.net.Uri>) -> Unit) -> Unit,
     val dictate: (ByteArray, (String) -> Unit) -> Unit,
 )
 
@@ -498,7 +498,12 @@ fun ChatScreen(
                     // The quote goes first (Quotes.withQuote); text that was not sent comes back with its quote above the box.
                     onSend = {
                         val text = Quotes.withQuote(draft.trim(), quote)
-                        reply.send(text, dock.ask?.id, files, null) { back ->
+                        val sent = files
+                        // The box empties first, so what comes back (also at once, from the offline check) stays in it.
+                        draft = ""; files = emptyList(); setQuote(null)
+                        reply.send(text, dock.ask?.id, sent, null) { back, backFiles ->
+                            // Its files come back too, in front of any attached since (#3117): a reply of only files is not lost.
+                            files = backFiles + files.filter { it !in backFiles }
                             val (q, rest) = Quotes.split(back)
                             if (q != null && quoteWho == null) setQuote(q)
                             val b = if (q != null) rest.trim() else back
@@ -506,9 +511,8 @@ fun ChatScreen(
                             // Also when this chat is closed by now: the saved draft gets it (merge skips it when it is there).
                             task?.let { Drafts.restore(ctx, it.id, b) }
                         }
-                        draft = ""; files = emptyList(); setQuote(null)
                     },
-                    onVoice = { wav -> reply.send(Quotes.withQuote("", quote).trim(), dock.ask?.id, emptyList(), wav) {}; setQuote(null) },
+                    onVoice = { wav -> reply.send(Quotes.withQuote("", quote).trim(), dock.ask?.id, emptyList(), wav) { _, _ -> }; setQuote(null) },
                     focus = boxFocus,
                     onDictate = { wav -> reply.dictate(wav) { t -> if (t.isNotBlank()) draft = if (draft.isBlank()) t else draft.trimEnd() + " " + t } },
                 )

@@ -185,6 +185,24 @@ object ServerFiles {
         for (n in prefsNames) ctx.getSharedPreferences(n, 0).edit().clear().commit()
     }
 
+    /**
+     * One string of a put-aside server's preferences `prefs` (its `prefs-<prefs>.json`) changed there, for when it is
+     * current again (a failed reply's text into its drafts, Drafts.restoreOn). Empty removes it. False when the server
+     * has no folder: it is removed, or it is the current one.
+     */
+    fun editStashed(ctx: Context, id: String, prefs: String, key: String, change: (String) -> String): Boolean {
+        val d = dir(ctx, id)
+        if (!d.isDirectory) return false
+        val f = File(d, "prefs-$prefs.json")
+        val o = runCatching { json.parseToJsonElement(f.readText()).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
+        val now = (o[key] as? JsonObject)?.get("v")?.jsonPrimitive?.content.orEmpty()
+        val next = change(now)
+        if (next == now) return true
+        val all = if (next.isEmpty()) o - key else o + (key to JsonObject(mapOf("t" to JsonPrimitive("s"), "v" to JsonPrimitive(next))))
+        f.writeText(JsonObject(all).toString())
+        return true
+    }
+
     /** A removed server's saved state. */
     fun drop(ctx: Context, id: String) { dir(ctx, id).deleteRecursively() }
 
