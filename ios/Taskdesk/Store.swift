@@ -156,8 +156,9 @@ final class Store: ObservableObject {
     @Published var failure: String?
     /// Dictated text that came while New task was closed: the New task sheet opens with it.
     var newTaskDraft: String?
-    /// New tasks that did not start (NewTaskDrafts.swift): the next empty New task opens with the first of them.
-    @Published var waitingDrafts: [WaitingDraft] = []
+    /// New tasks that did not start (NewTaskDrafts.swift): the next empty New task opens with the first of them. Saved
+    /// on this phone, so they outlive the app (#3123).
+    @Published var waitingDrafts: [WaitingDraft] = WaitingDraft.saved() { didSet { WaitingDraft.save(waitingDrafts) } }
     /// What another app shared (the share sheet, ShareInbox.swift): "Share to…" (SharePicker.swift) opens with it, and
     /// New task or the picked task's chat takes its text and files.
     @Published var shared: SharedDraft?

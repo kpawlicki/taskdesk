@@ -8,7 +8,11 @@ paths:
   - "web/SideHide.tsx"
   - "web/sidehide.ts"
   - "web/css/side-hide.css"
+  - "web/newdraft.ts"
+  - "ios/Taskdesk/NewTaskDrafts.swift"
 ---
+
+New tasks that did not start (a failed start, maybe long after the next New task opened) wait in a list and never replace the text being typed: web `web/newdraft.ts` (localStorage, without the error; tests `web/newdraft.test.ts`), iPhone `WaitingDraft` in `ios/Taskdesk/NewTaskDrafts.swift` (`Store.waitingDrafts`, saved in UserDefaults `newTask.waiting` without the error). An empty New task opens with the first of them (the project's own first); on the iPhone it stays on the list until New task starts it (a failed start puts it back) or its text is cleared, so Cancel or a swipe down loses nothing (#3123, tests `NewTaskDraftsTests`, `WaitingDraftsKeptTests`). Android keeps its list (`Store.waitingDrafts`) in memory and takes the draft off it on opening.
 
 The desktop sidebar saves hidden rows on this device (`web/sidehide.ts`). The Hidden rows bar above the account row appears when that list is nonempty and expands to restore rows one at a time. Settings › App › Sidebar always lists all five rows with switches. The switches, bar and command palette use the same hide and restore action.
 

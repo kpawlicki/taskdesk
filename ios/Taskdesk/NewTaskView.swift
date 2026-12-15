@@ -139,7 +139,7 @@ struct NewTaskView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 // More drafts that did not start wait: one comes back each time New task opens empty (web NewSession).
-                if !store.waitingDrafts.isEmpty {
+                if store.waitingDrafts.contains(where: { $0.id != kept?.id }) {
                     Text(prompt.isEmpty ? tr("Reopen New task to recover the saved draft.") : tr("Send or clear this draft, then reopen New task to recover the previous one."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -170,13 +170,19 @@ struct NewTaskView: View {
             // A dictated text that is ready goes into the box while New task shows (DictationJobs).
             .onAppear { DictationJobs.shared.show(DictationJobs.newTask) { said in prompt = LiveSpeech.join(prompt, said) } }
             .onDisappear { DictationJobs.shared.hide(DictationJobs.newTask) }
+            // A draft that did not start stays waiting until it is started or cleared here (#3123).
+            .onChange(of: prompt) { _, p in
+                guard p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let k = kept else { return }
+                WaitingDraft.drop(&store.waitingDrafts, id: k.id)
+                kept = nil
+            }
             .task {
                 // Chosen once, on opening: a start that fails later never changes the text being typed.
                 if prompt.isEmpty {
                     if let d = store.newTaskDraft {
                         prompt = d
                         store.newTaskDraft = nil
-                    } else if let w = WaitingDraft.take(&store.waitingDrafts, project: project?.id) {
+                    } else if let w = WaitingDraft.first(store.waitingDrafts, project: project?.id) {
                         prompt = w.text
                         kept = (w.id, w.text)
                         draftProject = w.projectId
@@ -340,8 +346,11 @@ struct NewTaskView: View {
         let projectId = project?.id ?? draftProject
         // The new task shows under its project at once (the projects are read again only every 20 s).
         if let projectId, !incognito { store.projects?.taskProjects[id] = projectId }
+        // The draft that came back here goes now (a start that fails puts the text back on the list).
+        let shown = kept?.id
         if let file {
             let st = store
+            if let shown { WaitingDraft.drop(&store.waitingDrafts, id: shown) }
             store.add(t)
             dismiss()
             onCreated(id)
@@ -355,6 +364,7 @@ struct NewTaskView: View {
             return
         }
         guard let api = store.api else { return }
+        if let shown { WaitingDraft.drop(&store.waitingDrafts, id: shown) }
         store.add(t)
         dismiss()
         onCreated(id)
